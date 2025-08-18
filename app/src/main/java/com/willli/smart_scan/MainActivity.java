@@ -1,6 +1,7 @@
 package com.willli.smart_scan;
 
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.os.Bundle;
 
 import com.google.android.material.snackbar.Snackbar;
@@ -24,10 +25,24 @@ public class MainActivity extends AppCompatActivity {
     private AppBarConfiguration appBarConfiguration;
     private ActivityMainBinding binding;
     private static final int SCAN_REQUEST_CODE = 1001;
+    private SharedPreferences sharedPreferences;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        // 初始化 SharedPreferences
+        sharedPreferences = getSharedPreferences("SmartScanPrefs", MODE_PRIVATE);
+
+        // 检查登录状态
+        boolean isLoggedIn = sharedPreferences.getBoolean("isLoggedIn", false);
+        if (!isLoggedIn) {
+            // 如果未登录，跳转到登录页面
+            Intent intent = new Intent(this, LoginActivity.class);
+            startActivity(intent);
+            finish();
+            return;
+        }
 
         binding = ActivityMainBinding.inflate(getLayoutInflater());
         setContentView(binding.getRoot());
@@ -82,7 +97,11 @@ public class MainActivity extends AppCompatActivity {
         int id = item.getItemId();
 
         // noinspection SimplifiableIfStatement
-        if (id == R.id.action_settings) {
+        if (id == R.id.action_logout) {
+            // 处理退出登录
+            performLogout();
+            return true;
+        } else if (id == R.id.action_settings) {
             return true;
         } else if (id == R.id.action_batch_scan) {
             // 启动批量扫描
@@ -97,6 +116,22 @@ public class MainActivity extends AppCompatActivity {
         }
 
         return super.onOptionsItemSelected(item);
+    }
+
+    private void performLogout() {
+        // 清除登录状态
+        SharedPreferences.Editor editor = sharedPreferences.edit();
+        editor.putBoolean("isLoggedIn", false);
+        editor.remove("username");
+        editor.apply();
+
+        // 显示退出登录提示
+        Snackbar.make(binding.fab, "已退出登录", Snackbar.LENGTH_SHORT).show();
+
+        // 跳转到登录页面
+        Intent intent = new Intent(this, LoginActivity.class);
+        startActivity(intent);
+        finish(); // 结束当前Activity
     }
 
     @Override
