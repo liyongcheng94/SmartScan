@@ -29,4 +29,13 @@ public interface ScanResultDao {
 
   @Query("DELETE FROM scan_results")
   void deleteAll();
+
+  @Query("SELECT * FROM scan_results WHERE timestamp >= :startMs AND timestamp <= :endMs AND exported = 0 ORDER BY timestamp DESC")
+  List<ScanResult> getUnexportedInRange(long startMs, long endMs);
+
+  @Query("SELECT * FROM scan_results WHERE exported = 0 ORDER BY timestamp DESC")
+  List<ScanResult> getAllUnexported();
+
+  @Query("UPDATE scan_results SET exported = 1 WHERE id IN (:ids)")
+  void markExportedByIds(List<Integer> ids);
 }

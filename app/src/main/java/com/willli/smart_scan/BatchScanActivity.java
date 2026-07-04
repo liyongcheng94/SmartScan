@@ -3,9 +3,11 @@ package com.willli.smart_scan;
 import android.Manifest;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.media.AudioManager;
+import android.media.ToneGenerator;
 import android.net.Uri;
 import android.os.Bundle;
-import android.os.Environment;
+import android.os.SystemClock;
 import android.view.View;
 import android.widget.Button;
 import android.widget.TextView;
@@ -25,26 +27,21 @@ import com.journeyapps.barcodescanner.DefaultDecoderFactory;
 import com.google.zxing.ResultPoint;
 import com.google.zxing.BarcodeFormat;
 
-import org.apache.poi.ss.usermodel.Row;
-import org.apache.poi.ss.usermodel.Sheet;
-import org.apache.poi.ss.usermodel.Workbook;
-import org.apache.poi.xssf.usermodel.XSSFWorkbook;
-
 import java.io.File;
-import java.io.FileOutputStream;
-import java.io.IOException;
-import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
-import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class BatchScanActivity extends AppCompatActivity {
   private static final int CAMERA_PERMISSION_REQUEST = 100;
-  private static final int STORAGE_PERMISSION_REQUEST = 200;
+  private static final long DUPLICATE_TOAST_DEBOUNCE_MS = 2500;
+
   private DecoratedBarcodeView barcodeView;
   private ScanDatabase database;
   private List<ScanResult> scanResults;
@@ -55,6 +52,12 @@ public class BatchScanActivity extends AppCompatActivity {
   private Button exportButton;
   private String currentBatchId;
   private boolean isScanning = false;
+
+  // 按二维码内容分桶的去抖时间戳，避免相机持续对着同一码时 Toast 刷屏
+  private final Map<String, Long> lastDuplicateShownAtMs = new HashMap<>();
+  private ToneGenerator toneGen;
+  // 单线程后台执行器：DB 写入和提示音共用，避免每次 new Thread() 和 ToneGenerator 并发
+  private final ExecutorService bgExecutor = Executors.newSingleThreadExecutor();
 
   @Override
   protected void onCreate(Bundle savedInstanceState) {
@@ -67,6 +70,13 @@ public class BatchScanActivity extends AppCompatActivity {
 
       initViews();
       setupRecyclerView();
+
+      try {
+        toneGen = new ToneGenerator(AudioManager.STREAM_NOTIFICATION, 80);
+      } catch (RuntimeException e) {
+        android.util.Log.w("BatchScanActivity", "ToneGenerator init failed", e);
+        toneGen = null;
+      }
 
       // 检查摄像头权限
       if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
@@ -83,7 +93,6 @@ public class BatchScanActivity extends AppCompatActivity {
 
   private void initViews() {
     try {
-      // 先初始化数据列表
       scanResults = new ArrayList<>();
 
       barcodeView = findViewById(R.id.barcode_scanner);
@@ -127,12 +136,10 @@ public class BatchScanActivity extends AppCompatActivity {
 
     // 配置支持的条形码格式，包括二维码和一维条形码
     Collection<BarcodeFormat> formats = Arrays.asList(
-        // 二维码格式
         BarcodeFormat.QR_CODE,
         BarcodeFormat.DATA_MATRIX,
         BarcodeFormat.AZTEC,
         BarcodeFormat.PDF_417,
-        // 一维条形码格式
         BarcodeFormat.CODE_128,
         BarcodeFormat.CODE_39,
         BarcodeFormat.CODE_93,
@@ -157,7 +164,6 @@ public class BatchScanActivity extends AppCompatActivity {
         public void barcodeResult(BarcodeResult result) {
           try {
             if (result.getText() != null && !isDuplicate(result.getText())) {
-              // 保存扫描结果
               ScanResult scanResult = new ScanResult(
                   result.getText(),
                   result.getBarcodeFormat().toString(),
@@ -165,7 +171,7 @@ public class BatchScanActivity extends AppCompatActivity {
                   currentBatchId);
 
               saveScanResult(scanResult);
-              scanResults.add(0, scanResult); // 添加到列表顶部
+              scanResults.add(0, scanResult);
 
               runOnUiThread(() -> {
                 adapter.notifyItemInserted(0);
@@ -181,7 +187,6 @@ public class BatchScanActivity extends AppCompatActivity {
 
         @Override
         public void possibleResultPoints(List<ResultPoint> resultPoints) {
-          // 可选：处理可能的结果点
         }
       });
 
@@ -199,20 +204,39 @@ public class BatchScanActivity extends AppCompatActivity {
     barcodeView.pause();
   }
 
+  /**
+   * 判断是否为重复扫描。即使重复，同一内容在 DUPLICATE_TOAST_DEBOUNCE_MS 内
+   * 只会弹一次 Toast + 提示音，避免相机持续对着同一二维码时 Toast 排队刷屏。
+   */
   private boolean isDuplicate(String content) {
     for (ScanResult result : scanResults) {
       if (result.getContent().equals(content)) {
-        runOnUiThread(() -> Toast.makeText(this, "重复的二维码: " + content, Toast.LENGTH_SHORT).show());
+        long now = SystemClock.elapsedRealtime();
+        Long last = lastDuplicateShownAtMs.get(content);
+        if (last == null || (now - last) >= DUPLICATE_TOAST_DEBOUNCE_MS) {
+          lastDuplicateShownAtMs.put(content, now);
+          runOnUiThread(() ->
+              Toast.makeText(this, "重复的二维码: " + content, Toast.LENGTH_SHORT).show());
+          playDuplicateTone();
+        }
         return true;
       }
     }
     return false;
   }
 
+  private void playDuplicateTone() {
+    final ToneGenerator g = toneGen;
+    if (g == null) return;
+    bgExecutor.execute(() -> {
+      g.startTone(ToneGenerator.TONE_PROP_BEEP, 120);
+      try { Thread.sleep(160); } catch (InterruptedException ignored) { }
+      g.startTone(ToneGenerator.TONE_PROP_BEEP, 120);
+    });
+  }
+
   private void saveScanResult(ScanResult scanResult) {
-    new Thread(() -> {
-      database.scanResultDao().insert(scanResult);
-    }).start();
+    bgExecutor.execute(() -> database.scanResultDao().insert(scanResult));
   }
 
   private void updateUI() {
@@ -221,220 +245,60 @@ public class BatchScanActivity extends AppCompatActivity {
   }
 
   private void exportCurrentBatch() {
-    if (scanResults.isEmpty()) {
-      Toast.makeText(this, "没有扫描结果可导出", Toast.LENGTH_SHORT).show();
-      return;
-    }
-
     new AlertDialog.Builder(this)
-        .setTitle("导出当前批次")
-        .setMessage("是否导出当前批次的 " + scanResults.size() + " 条扫描记录？")
-        .setPositiveButton("确定", (dialog, which) -> {
-          // Android 10及以上版本使用应用内部存储，不需要存储权限
-          if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-            exportToExcel();
-          } else {
-            // Android 9及以下版本需要存储权限
-            if (ContextCompat.checkSelfPermission(this,
-                Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
-              // 请求存储权限
-              ActivityCompat.requestPermissions(this,
-                  new String[] {
-                      Manifest.permission.WRITE_EXTERNAL_STORAGE,
-                      Manifest.permission.READ_EXTERNAL_STORAGE
-                  },
-                  STORAGE_PERMISSION_REQUEST);
-            } else {
-              exportToExcel();
-            }
-          }
-        })
+        .setTitle("选择导出范围")
+        .setItems(new String[] {
+            "导出今天未导出的记录",
+            "导出全部未导出的记录"
+        }, (dialog, which) -> exportUnexported(which == 0))
         .setNegativeButton("取消", null)
         .show();
   }
 
-  private void exportToExcel() {
-    Toast.makeText(this, "正在导出批次数据到Excel文件...", Toast.LENGTH_SHORT).show();
-
+  private void exportUnexported(boolean todayOnly) {
     new Thread(() -> {
       try {
-        // 创建Excel文件
-        String fileName = "批量扫描结果_" + currentBatchId + "_" +
-            new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(new Date()) +
-            ".xlsx";
-
-        File file;
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-          // 使用应用内部存储，不需要额外权限
-          File internalDir = new File(getExternalFilesDir(null), "exports");
-          if (!internalDir.exists()) {
-            boolean dirCreated = internalDir.mkdirs();
-            if (!dirCreated) {
-              throw new RuntimeException("无法创建导出目录");
-            }
-          }
-          file = new File(internalDir, fileName);
+        List<ScanResult> data;
+        String type;
+        if (todayOnly) {
+          java.util.Calendar c = java.util.Calendar.getInstance();
+          c.set(java.util.Calendar.HOUR_OF_DAY, 0);
+          c.set(java.util.Calendar.MINUTE, 0);
+          c.set(java.util.Calendar.SECOND, 0);
+          c.set(java.util.Calendar.MILLISECOND, 0);
+          long startMs = c.getTimeInMillis();
+          long endMs = System.currentTimeMillis();
+          data = database.scanResultDao().getUnexportedInRange(startMs, endMs);
+          type = "今天";
         } else {
-          // 使用外部存储
-          try {
-            File downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-            if (downloadsDir != null && (downloadsDir.exists() || downloadsDir.mkdirs())) {
-              file = new File(downloadsDir, fileName);
-            } else {
-              file = new File(Environment.getExternalStorageDirectory(), fileName);
-            }
-          } catch (Exception e) {
-            file = new File(Environment.getExternalStorageDirectory(), fileName);
-          }
+          data = database.scanResultDao().getAllUnexported();
+          type = "全部";
         }
 
-        createExcelFile(file);
+        if (data == null || data.isEmpty()) {
+          runOnUiThread(() ->
+              Toast.makeText(this, "没有未导出的记录", Toast.LENGTH_SHORT).show());
+          return;
+        }
 
-        final File finalFile = file;
+        // 先写文件成功后再标记已导出：避免 ExcelExporter 抛异常时记录被错误标记为已导出
+        File file = ExcelExporter.export(this, data, "批量扫描结果", type);
+
+        List<Integer> ids = new ArrayList<>();
+        for (ScanResult r : data) ids.add(r.getId());
+        database.scanResultDao().markExportedByIds(ids);
+
         runOnUiThread(() -> {
-          Toast.makeText(this, "Excel文件已保存到: " + finalFile.getAbsolutePath(),
+          Toast.makeText(this, "已导出 " + data.size() + " 条到:\n" + file.getAbsolutePath(),
               Toast.LENGTH_LONG).show();
-
-          // 尝试分享文件
-          shareExcelFile(finalFile);
+          shareExcelFile(file);
         });
-
       } catch (Exception e) {
-        android.util.Log.e("BatchScanActivity", "Excel导出失败", e);
-        runOnUiThread(() -> Toast.makeText(this, "导出失败: " + e.getMessage(),
-            Toast.LENGTH_LONG).show());
+        android.util.Log.e("BatchScanActivity", "导出失败", e);
+        runOnUiThread(() ->
+            Toast.makeText(this, "导出失败: " + e.getMessage(), Toast.LENGTH_LONG).show());
       }
     }).start();
-  }
-
-  private void createExcelFile(File file) throws IOException {
-    FileOutputStream fileOut = null;
-    Workbook workbook = null;
-
-    try {
-      android.util.Log.d("BatchScanActivity", "开始创建Excel文件: " + file.getAbsolutePath());
-
-      workbook = new XSSFWorkbook();
-      Sheet sheet = workbook.createSheet("批量扫描结果");
-
-      // 创建标题行
-      Row headerRow = sheet.createRow(0);
-      headerRow.createCell(0).setCellValue("序号");
-      headerRow.createCell(1).setCellValue("内容");
-      headerRow.createCell(2).setCellValue("格式");
-      headerRow.createCell(3).setCellValue("扫描时间");
-      headerRow.createCell(4).setCellValue("批次ID");
-      headerRow.createCell(5).setCellValue("发票号码");
-      headerRow.createCell(6).setCellValue("金额");
-      headerRow.createCell(7).setCellValue("日期");
-
-      // 填充数据
-      SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault());
-      for (int i = 0; i < scanResults.size(); i++) {
-        ScanResult result = scanResults.get(i);
-        Row row = sheet.createRow(i + 1);
-        row.createCell(0).setCellValue(i + 1);
-        row.createCell(1).setCellValue(result.getContent() != null ? result.getContent() : "");
-        row.createCell(2).setCellValue(result.getFormat() != null ? result.getFormat() : "");
-        row.createCell(3).setCellValue(dateFormat.format(new Date(result.getTimestamp())));
-        row.createCell(4).setCellValue(result.getBatchId() != null ? result.getBatchId() : "");
-
-        // 解析二维码内容提取发票信息
-        String[] invoiceInfo = parseInvoiceInfo(result.getContent());
-        row.createCell(5).setCellValue(invoiceInfo[0]); // 发票号码
-        row.createCell(6).setCellValue(invoiceInfo[1]); // 金额
-        row.createCell(7).setCellValue(invoiceInfo[2]); // 日期
-      }
-
-      // 设置列宽
-      sheet.setColumnWidth(0, 8 * 256); // 序号列：8字符宽度
-      sheet.setColumnWidth(1, 30 * 256); // 内容列：30字符宽度
-      sheet.setColumnWidth(2, 15 * 256); // 格式列：15字符宽度
-      sheet.setColumnWidth(3, 20 * 256); // 时间列：20字符宽度
-      sheet.setColumnWidth(4, 15 * 256); // 批次ID列：15字符宽度
-      sheet.setColumnWidth(5, 20 * 256); // 发票号码列：20字符宽度
-      sheet.setColumnWidth(6, 15 * 256); // 金额列：15字符宽度
-      sheet.setColumnWidth(7, 15 * 256); // 日期列：15字符宽度
-
-      // 确保父目录存在
-      File parentDir = file.getParentFile();
-      if (parentDir != null && !parentDir.exists()) {
-        parentDir.mkdirs();
-      }
-
-      fileOut = new FileOutputStream(file);
-      workbook.write(fileOut);
-
-    } finally {
-      if (fileOut != null) {
-        try {
-          fileOut.close();
-        } catch (IOException e) {
-          // 忽略关闭错误
-        }
-      }
-      if (workbook != null) {
-        try {
-          workbook.close();
-        } catch (IOException e) {
-          // 忽略关闭错误
-        }
-      }
-    }
-  }
-
-  /**
-   * 解析二维码内容，提取发票号码、金额和日期
-   * 
-   * @param content 二维码内容
-   * @return 包含发票号码、金额、日期的数组 [发票号码, 金额, 日期]
-   */
-  private String[] parseInvoiceInfo(String content) {
-    String[] result = { "", "", "" }; // [发票号码, 金额, 日期]
-
-    if (content == null || content.trim().isEmpty()) {
-      return result;
-    }
-
-    try {
-      // 按逗号分割内容
-      String[] parts = content.split(",");
-
-      if (parts.length >= 6) {
-        // 发票号码：第4个字段（索引3）
-        if (parts.length > 3 && parts[3] != null && !parts[3].trim().isEmpty()) {
-          result[0] = parts[3].trim();
-        }
-
-        // 金额：第5个字段（索引4）
-        if (parts.length > 4 && parts[4] != null && !parts[4].trim().isEmpty()) {
-          result[1] = parts[4].trim();
-        }
-
-        // 日期：第6个字段（索引5）
-        if (parts.length > 5 && parts[5] != null && !parts[5].trim().isEmpty()) {
-          String dateStr = parts[5].trim();
-          // 如果是8位数字格式（如20250721），转换为可读格式
-          if (dateStr.matches("\\d{8}")) {
-            try {
-              String year = dateStr.substring(0, 4);
-              String month = dateStr.substring(4, 6);
-              String day = dateStr.substring(6, 8);
-              result[2] = year + "-" + month + "-" + day;
-            } catch (Exception e) {
-              result[2] = dateStr;
-            }
-          } else {
-            result[2] = dateStr;
-          }
-        }
-      }
-    } catch (Exception e) {
-      // 解析失败时返回空值
-      android.util.Log.w("BatchScanActivity", "解析发票信息失败: " + e.getMessage());
-    }
-
-    return result;
   }
 
   private void shareExcelFile(File file) {
@@ -447,7 +311,6 @@ public class BatchScanActivity extends AppCompatActivity {
       Intent intent = new Intent(Intent.ACTION_SEND);
       intent.setType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
 
-      // 尝试使用FileProvider分享文件
       try {
         Uri fileUri = androidx.core.content.FileProvider.getUriForFile(
             this,
@@ -461,20 +324,16 @@ public class BatchScanActivity extends AppCompatActivity {
         startActivity(Intent.createChooser(intent, "分享Excel文件"));
 
       } catch (Exception providerException) {
-        // FileProvider失败，尝试直接使用文件URI (仅适用于较旧的Android版本)
         try {
           Uri fileUri = Uri.fromFile(file);
           intent.putExtra(Intent.EXTRA_STREAM, fileUri);
           intent.putExtra(Intent.EXTRA_SUBJECT, "批量扫描结果导出");
 
           startActivity(Intent.createChooser(intent, "分享Excel文件"));
-
         } catch (Exception directUriException) {
-          // 分享失败，显示文件路径
           Toast.makeText(this, "文件已保存到:\n" + file.getAbsolutePath(), Toast.LENGTH_LONG).show();
         }
       }
-
     } catch (Exception e) {
       Toast.makeText(this, "分享文件失败: " + e.getMessage(), Toast.LENGTH_SHORT).show();
     }
@@ -492,12 +351,6 @@ public class BatchScanActivity extends AppCompatActivity {
         Toast.makeText(this, "需要摄像头权限才能扫描二维码", Toast.LENGTH_SHORT).show();
         finish();
       }
-    } else if (requestCode == STORAGE_PERMISSION_REQUEST) {
-      if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-        exportToExcel();
-      } else {
-        Toast.makeText(this, "需要存储权限才能导出文件", Toast.LENGTH_SHORT).show();
-      }
     }
   }
 
@@ -514,6 +367,16 @@ public class BatchScanActivity extends AppCompatActivity {
     super.onPause();
     if (barcodeView != null) {
       barcodeView.pause();
+    }
+  }
+
+  @Override
+  protected void onDestroy() {
+    super.onDestroy();
+    bgExecutor.shutdown();
+    if (toneGen != null) {
+      toneGen.release();
+      toneGen = null;
     }
   }
 

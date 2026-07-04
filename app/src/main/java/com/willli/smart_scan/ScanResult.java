@@ -12,6 +12,7 @@ public class ScanResult {
   private String format;
   private long timestamp;
   private String batchId; // 批次ID，用于标识批量扫描
+  private boolean exported = false; // 是否已导出，用于避免重复导出
 
   public ScanResult() {
   }
@@ -64,5 +65,13 @@ public class ScanResult {
 
   public void setBatchId(String batchId) {
     this.batchId = batchId;
+  }
+
+  public boolean isExported() {
+    return exported;
+  }
+
+  public void setExported(boolean exported) {
+    this.exported = exported;
   }
 }
