@@ -139,16 +139,21 @@ public class HistoryActivity extends AppCompatActivity {
         }
 
         // 先写文件成功后再标记已导出：避免 ExcelExporter 抛异常时记录被错误标记为已导出
-        File file = ExcelExporter.export(this, data, "扫描结果", type);
+        ExcelExporter.ExportResult result =
+            ExcelExporter.export(this, data, "扫描结果", type);
 
+        // 即使是被过滤的无效记录也标记为已导出，避免下次重复出现
         List<Integer> ids = new ArrayList<>();
         for (ScanResult r : data) ids.add(r.getId());
         database.scanResultDao().markExportedByIds(ids);
 
+        final String toastMsg = result.skippedCount > 0
+            ? "已导出 " + result.exportedCount + " 条（过滤 " + result.skippedCount + " 条无效记录）:\n"
+                + result.file.getAbsolutePath()
+            : "已导出 " + result.exportedCount + " 条到:\n" + result.file.getAbsolutePath();
         runOnUiThread(() -> {
-          Toast.makeText(this, "已导出 " + data.size() + " 条到:\n" + file.getAbsolutePath(),
-              Toast.LENGTH_LONG).show();
-          shareExcelFile(file);
+          Toast.makeText(this, toastMsg, Toast.LENGTH_LONG).show();
+          shareExcelFile(result.file);
         });
       } catch (Exception e) {
         android.util.Log.e("HistoryActivity", "导出失败", e);
