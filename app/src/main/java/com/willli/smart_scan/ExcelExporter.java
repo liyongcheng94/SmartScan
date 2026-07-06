@@ -4,8 +4,10 @@ import android.content.Context;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.CellStyle;
 import org.apache.poi.ss.usermodel.Font;
+import org.apache.poi.ss.usermodel.HorizontalAlignment;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.ss.usermodel.VerticalAlignment;
 import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import java.io.File;
@@ -55,6 +57,8 @@ public class ExcelExporter {
       font.setFontHeightInPoints(FONT_SIZE);
       CellStyle style = workbook.createCellStyle();
       style.setFont(font);
+      style.setAlignment(HorizontalAlignment.CENTER);
+      style.setVerticalAlignment(VerticalAlignment.CENTER);
 
       Row header = sheet.createRow(0);
       setCell(header, 0, "序号", style);
@@ -79,7 +83,7 @@ public class ExcelExporter {
         setCell(row, 1, info[2], style);                        // B 开票时间
         setCell(row, 2, info[0], style);                        // C 发票号码
         // D-G (3-6) 留空，不创建 cell
-        setCell(row, 7, info[1], style);                        // H 价税合计
+        setNumericCell(row, 7, info[1], style);                 // H 价税合计（数字类型，可 SUM）
         setCell(row, 8, todayStr, style);                       // I 交票时间
         exported++;
       }
@@ -119,6 +123,21 @@ public class ExcelExporter {
   private static void setCell(Row row, int col, String value, CellStyle style) {
     Cell c = row.createCell(col);
     c.setCellValue(value == null ? "" : value);
+    c.setCellStyle(style);
+  }
+
+  /** 价税合计等数值字段：解析为 double 写入，解析失败降级为字符串，保留原值不丢数据。 */
+  private static void setNumericCell(Row row, int col, String value, CellStyle style) {
+    Cell c = row.createCell(col);
+    if (value == null || value.isEmpty()) {
+      c.setCellValue("");
+    } else {
+      try {
+        c.setCellValue(Double.parseDouble(value));
+      } catch (NumberFormatException e) {
+        c.setCellValue(value);  // 含币种符号等无法解析时降级为字符串
+      }
+    }
     c.setCellStyle(style);
   }
 

@@ -8,6 +8,7 @@ import android.media.ToneGenerator;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.os.Vibrator;
 import android.view.View;
 import android.widget.Button;
 import android.widget.TextView;
@@ -56,6 +57,7 @@ public class BatchScanActivity extends AppCompatActivity {
   // 按二维码内容分桶的去抖时间戳，避免相机持续对着同一码时 Toast 刷屏
   private final Map<String, Long> lastDuplicateShownAtMs = new HashMap<>();
   private ToneGenerator toneGen;
+  private Vibrator vibrator;
   // 单线程后台执行器：DB 写入和提示音共用，避免每次 new Thread() 和 ToneGenerator 并发
   private final ExecutorService bgExecutor = Executors.newSingleThreadExecutor();
 
@@ -77,6 +79,7 @@ public class BatchScanActivity extends AppCompatActivity {
         android.util.Log.w("BatchScanActivity", "ToneGenerator init failed", e);
         toneGen = null;
       }
+      vibrator = (Vibrator) getSystemService(VIBRATOR_SERVICE);
 
       // 检查摄像头权限
       if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
@@ -217,7 +220,7 @@ public class BatchScanActivity extends AppCompatActivity {
           lastDuplicateShownAtMs.put(content, now);
           runOnUiThread(() ->
               Toast.makeText(this, "重复的二维码: " + content, Toast.LENGTH_SHORT).show());
-          playDuplicateTone();
+          playDuplicateFeedback();
         }
         return true;
       }
@@ -225,13 +228,20 @@ public class BatchScanActivity extends AppCompatActivity {
     return false;
   }
 
-  private void playDuplicateTone() {
+  private void playDuplicateFeedback() {
     final ToneGenerator g = toneGen;
-    if (g == null) return;
+    final Vibrator v = vibrator;
+    if (g == null && v == null) return;
     bgExecutor.execute(() -> {
-      g.startTone(ToneGenerator.TONE_PROP_BEEP, 120);
-      try { Thread.sleep(160); } catch (InterruptedException ignored) { }
-      g.startTone(ToneGenerator.TONE_PROP_BEEP, 120);
+      if (g != null) {
+        g.startTone(ToneGenerator.TONE_PROP_BEEP, 120);
+        try { Thread.sleep(160); } catch (InterruptedException ignored) { }
+        g.startTone(ToneGenerator.TONE_PROP_BEEP, 120);
+      }
+      if (v != null && v.hasVibrator()) {
+        // 与双短音节拍对齐：0ms 启动 / 震 120ms / 停 40ms / 震 120ms
+        v.vibrate(new long[]{0, 120, 40, 120}, -1);
+      }
     });
   }
 

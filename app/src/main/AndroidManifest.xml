@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
 	<!-- 摄像头权限 -->
 	<uses-permission android:name="android.permission.CAMERA" />
+	<!-- 震动权限（重复扫码反馈） -->
+	<uses-permission android:name="android.permission.VIBRATE" />
 	<uses-feature android:name="android.hardware.camera" android:required="true" />
 	<!-- 存储权限 (用于导出Excel) -->
 	<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="32" tools:ignore="ScopedStorage" />
